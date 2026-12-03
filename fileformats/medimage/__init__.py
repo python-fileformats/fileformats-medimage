@@ -5,6 +5,7 @@ from .contents.anatomical_entity.material_anatomical_entity.anatomical_structure
     SpinalCord,
 )
 from .contents.imaging.derivatives import Derivative, Mask
+from .contents.imaging.presentation import GraphicAnnotation, PresentationState
 from .contents.imaging.modality import (
     CombinedModalities,
     ComputedRadiography,
@@ -178,6 +179,8 @@ __all__ = [
     "Us",
     "Derivative",
     "Mask",
+    "PresentationState",
+    "GraphicAnnotation",
     "Brain",
     "SpinalCord",
     "T1w",

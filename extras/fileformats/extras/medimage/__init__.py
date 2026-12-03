@@ -4,4 +4,5 @@ from . import converters
 from . import deid_recipe
 from . import dicom
 from . import diffusion
+from . import graphic_annotation
 from . import nifti
