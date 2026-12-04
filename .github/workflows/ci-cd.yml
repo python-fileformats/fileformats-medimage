@@ -98,7 +98,6 @@ jobs:
         path: ${{ matrix.pkg[1] }}/dist
 
   build-docs:
-    needs: [build]
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
