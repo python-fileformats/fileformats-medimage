@@ -7,7 +7,7 @@ name = "fileformats-medimage"
 description = "Classes for representing various medical imaging file formats in Python classes for use in type hinting in data workflows"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["fileformats >=0.22"]
+dependencies = ["fileformats >=0.23.1"]
 license = { file = "LICENSE" }
 authors = [{ name = "Thomas G. Close", email = "tom.g.close@gmail.com" }]
 maintainers = [{ name = "Thomas G. Close", email = "tom.g.close@gmail.com" }]
@@ -36,10 +36,7 @@ dev = [
     "flake8-pyproject",
     "typing_extensions >= 4.6",
 ]
-docs = [
-    "sphinx >=7.0",
-    "furo >=2022.2.14.1",
-]
+docs = ["sphinx >=7.0", "furo >=2022.2.14.1"]
 test = [
     "pytest >=8.1",
     "pytest-env>=0.6.2",
