@@ -2,10 +2,12 @@
 `fileformats.medimage.GraphicAnnotation`) to SVG or raster images.
 
 The annotations (text and vector graphics) are first parsed into a list of drawing
-primitives in output-pixel coordinates (a "scene"), which is then drawn either as SVG
-(`render_svg`) or directly onto a Pillow image (`render_image`). Drawing with Pillow,
-rather than rasterising the SVG, avoids needing system libraries (e.g. Cairo) or fonts,
-as Pillow bundles a fallback font.
+primitives in output-pixel coordinates (a "scene"), which is then drawn as SVG
+(`render_svg`). Raster images (`render_raster`) are made by rasterising the SVG with
+the SVG -> raster converters of `fileformats.extras.image` (resvg), so there is only
+one drawing implementation. Text is drawn with the fonts installed on the system, so
+the font families listed in `FONT_FAMILY` (or another sans-serif font) need to be
+installed for text to appear in raster images.
 
 Supported:
 
@@ -44,7 +46,7 @@ from fileformats.core import (
     extra_implementation,
 )
 from fileformats.generic import SetOf
-from fileformats.image import Png, Svg__Xml
+from fileformats.image import Png, RasterImage, Svg__Xml
 from pydra.compose import python
 
 from fileformats.medimage import (
@@ -61,15 +63,6 @@ if ty.TYPE_CHECKING:
 Point = ty.Tuple[float, float]
 
 FONT_FAMILY = "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', sans-serif"
-# Fonts tried in turn when drawing text with Pillow, before falling back to the font
-# bundled with Pillow
-TRUETYPE_FONTS = (
-    "Arial.ttf",
-    "arial.ttf",
-    "LiberationSans-Regular.ttf",
-    "Helvetica.ttc",
-    "DejaVuSans.ttf",
-)
 # Text height as a fraction of the height of the displayed area (8 px at 512 and 16 px
 # at 1024 like syngo). DICOM doesn't have an attribute for the size of text
 DEFAULT_FONT_FRACTION = 1 / 64
@@ -571,18 +564,6 @@ def build_scene(
 # ----------------------------------------------------------------------- SVG ---
 
 
-def _ellipse_polygon(shape: Shape, n: int = 72) -> ty.List[Point]:
-    (cx, cy), (rx, ry) = shape.points[0], shape.radii
-    angle = math.radians(shape.angle)
-    cos_a, sin_a = math.cos(angle), math.sin(angle)
-    points = []
-    for i in range(n):
-        t = 2 * math.pi * i / n
-        x, y = rx * math.cos(t), ry * math.sin(t)
-        points.append((cx + x * cos_a - y * sin_a, cy + x * sin_a + y * cos_a))
-    return points
-
-
 def scene_to_svg(scene: Scene) -> str:
     """Draws a scene as an SVG document"""
     defs: ty.Dict[ty.Tuple[ty.Any, ...], str] = {}
@@ -676,218 +657,6 @@ def scene_to_svg(scene: Scene) -> str:
     )
 
 
-# -------------------------------------------------------------------- Pillow ---
-
-_font_cache: ty.Dict[int, ty.Any] = {}
-
-
-def _font(size: int) -> ty.Any:
-    from PIL import ImageFont
-
-    if size not in _font_cache:
-        for name in TRUETYPE_FONTS:
-            try:
-                _font_cache[size] = ImageFont.truetype(name, size)
-                break
-            except OSError:
-                continue
-        else:
-            _font_cache[size] = ImageFont.load_default(size=size)
-    return _font_cache[size]
-
-
-def scene_to_image(scene: Scene, supersample: int = 4) -> "PILImage.Image":
-    """Draws a scene onto a Pillow image. It is drawn at `supersample` times the size
-    and then shrunk, so that lines and text are anti-aliased"""
-    from PIL import Image, ImageDraw
-
-    s = supersample
-    size = (max(round(scene.width * s), 1), max(round(scene.height * s), 1))
-    canvas = Image.new(
-        "RGBA", size, (*scene.background, 255) if scene.background else (0, 0, 0, 0)
-    )
-    if scene.underlay is not None:
-        canvas.paste(scene.underlay.resize(size, Image.Resampling.NEAREST), (0, 0))
-
-    def pts(points: ty.Sequence[Point], dx: float = 0, dy: float = 0) -> ty.List[Point]:
-        return [((x + dx) * s, (y + dy) * s) for x, y in points]
-
-    def draw_on(
-        layer_fn: ty.Callable[
-            [
-                "ImageDraw.ImageDraw",
-                float,
-                float,
-                ty.Tuple[int, ...],
-                ty.Optional[ty.Tuple[int, ...]],
-            ],
-            None,
-        ],
-        colour: ty.Tuple[int, int, int],
-        opacity: float,
-        fill: ty.Optional[ty.Tuple[int, int, int]] = None,
-        fill_opacity: float = 1.0,
-        shadow: ty.Optional[Shadow] = None,
-    ) -> None:
-        # Draw on a separate layer and composite it, so that opacities blend
-        layer = Image.new("RGBA", size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(layer)
-        if shadow is not None:
-            shadow_rgba = (*shadow.colour, round(255 * shadow.opacity))
-            layer_fn(
-                draw, shadow.dx, shadow.dy, shadow_rgba, shadow_rgba if fill else None
-            )
-        layer_fn(
-            draw,
-            0,
-            0,
-            (*colour, round(255 * opacity)),
-            (*fill, round(255 * fill_opacity)) if fill else None,
-        )
-        canvas.alpha_composite(layer)
-
-    for item in scene.items:
-        if isinstance(item, Text):
-            font = _font(max(round(item.size * s), 1))
-            anchor = {"start": "l", "middle": "m", "end": "r"}[item.anchor] + {
-                "alphabetic": "s",
-                "hanging": "a",
-                "central": "m",
-            }[item.baseline]
-            stroke = round(item.weight * item.size * s / 2)
-            if item.bold:
-                stroke += max(round(0.03 * item.size * s), 1)
-            text = item.text
-
-            def text_fn(
-                draw: "ImageDraw.ImageDraw",
-                dx: float,
-                dy: float,
-                col: ty.Tuple[int, ...],
-                _: ty.Any,
-                item: Text = item,
-                font: ty.Any = font,
-                anchor: str = anchor,
-                stroke: int = stroke,
-                text: str = text,
-            ) -> None:  # noqa: E501
-                ((x, y),) = pts([item.position], dx, dy)
-                draw.text(
-                    (x, y),
-                    text,
-                    fill=col,
-                    font=font,
-                    anchor=anchor,
-                    stroke_width=stroke,
-                    stroke_fill=col,
-                )
-                if item.underline:
-                    left, _t, right, bottom = draw.textbbox(
-                        (x, y), text, font=font, anchor=anchor
-                    )
-                    draw.line(
-                        [(left, bottom), (right, bottom)],
-                        fill=col,
-                        width=max(round(item.size * s / 16), 1),
-                    )
-
-            draw_on(text_fn, item.colour, 1.0, shadow=item.shadow)
-            continue
-
-        width = max(round(item.width * s), 1)
-        if item.kind == "point":
-            r = max(item.width, 1.0) * s
-
-            def point_fn(
-                draw: "ImageDraw.ImageDraw",
-                dx: float,
-                dy: float,
-                col: ty.Tuple[int, ...],
-                _: ty.Any,
-                item: Shape = item,
-                r: float = r,
-            ) -> None:  # noqa: E501
-                for x, y in pts(item.points, dx, dy):
-                    draw.ellipse([x - r, y - r, x + r, y + r], fill=col)
-
-            draw_on(point_fn, item.stroke, item.opacity)
-            continue
-        vertices = _ellipse_polygon(item) if item.kind == "ellipse" else item.points
-        closed = item.kind in ("polygon", "ellipse")
-
-        def shape_fn(
-            draw: "ImageDraw.ImageDraw",
-            dx: float,
-            dy: float,
-            col: ty.Tuple[int, ...],
-            fill_col: ty.Optional[ty.Tuple[int, ...]],
-            vertices: ty.Sequence[Point] = vertices,
-            closed: bool = closed,
-            width: int = width,
-            item: Shape = item,
-        ) -> None:  # noqa: E501
-            xy = pts(vertices, dx, dy)
-            if closed and fill_col is not None:
-                draw.polygon(xy, fill=fill_col)
-            if closed:
-                xy = xy + xy[:1]
-            segments = _dash_segments(xy, item.dash, s) if item.dash else [xy]
-            for segment in segments:
-                draw.line(
-                    segment,
-                    fill=col,
-                    width=width,
-                    joint="curve" if len(segment) > 2 else None,
-                )
-
-        draw_on(
-            shape_fn,
-            item.stroke,
-            item.opacity,
-            item.fill,
-            item.fill_opacity,
-            item.shadow,
-        )
-
-    out = canvas.resize(
-        (max(round(scene.width), 1), max(round(scene.height), 1)),
-        Image.Resampling.LANCZOS,
-    )
-    return out if scene.background is None else out.convert("RGB")
-
-
-def _dash_segments(
-    xy: ty.Sequence[Point], dash: ty.Tuple[float, float], s: int
-) -> ty.List[ty.List[Point]]:
-    """Splits a polyline into the "on" segments of a dash pattern"""
-    on, off = dash[0] * s, dash[1] * s
-    segments: ty.List[ty.List[Point]] = []
-    current: ty.List[Point] = []
-    drawing, remaining = True, on
-    for (x0, y0), (x1, y1) in zip(xy[:-1], xy[1:]):
-        length = math.hypot(x1 - x0, y1 - y0)
-        pos = 0.0
-        if drawing and not current:
-            current = [(x0, y0)]
-        while length - pos > remaining:
-            pos += remaining
-            pt = (x0 + (x1 - x0) * pos / length, y0 + (y1 - y0) * pos / length)
-            if drawing:
-                current.append(pt)
-                segments.append(current)
-                current = []
-            else:
-                current = [pt]
-            drawing = not drawing
-            remaining = on if drawing else off
-        remaining -= length - pos
-        if drawing:
-            current.append((x1, y1))
-    if drawing and len(current) > 1:
-        segments.append(current)
-    return segments
-
-
 # -------------------------------------------------------------- entry points ---
 
 
@@ -897,12 +666,20 @@ def render_svg(ps: "pydicom.Dataset", **kwargs: ty.Any) -> str:
     return scene_to_svg(build_scene(ps, **kwargs))
 
 
-def render_image(
-    ps: "pydicom.Dataset", supersample: int = 4, **kwargs: ty.Any
-) -> "PILImage.Image":
-    """Renders the graphic annotations of a presentation state onto a Pillow image,
-    see `build_scene` for the keyword arguments"""
-    return scene_to_image(build_scene(ps, **kwargs), supersample=supersample)
+def render_raster(
+    ps: "pydicom.Dataset",
+    out_dir: Path,
+    stem: str = "annotations",
+    raster_format: ty.Type[RasterImage] = Png,
+    **kwargs: ty.Any,
+) -> RasterImage:
+    """Renders the graphic annotations of a presentation state to a raster image file,
+    '<out_dir>/<stem><ext>', by rasterising its SVG rendering (see `render_svg`) with
+    the SVG -> raster converters of `fileformats.extras.image`. See `build_scene` for
+    the keyword arguments, which set the size of the image (e.g. `width`)"""
+    svg_path = Path(tempfile.mkdtemp()) / f"{stem}{Svg__Xml.ext}"
+    svg_path.write_text(render_svg(ps, **kwargs))
+    return raster_format.convert(Svg__Xml(svg_path), out_dir=Path(out_dir))
 
 
 # ------------------------------------------------------- fileformats hooks ---
@@ -988,17 +765,21 @@ def GraphicAnnotationsToPng(
     white_point: str = "D65",
 ) -> SetOf[Png]:  # type: ignore[type-arg]
     """Renders the graphic annotations of each presentation state in the collection
-    to a PNG file, '<stem>-<n>.png', numbered in instance-number order. See
-    `build_scene` for the rendering options"""
+    to a PNG file, '<stem>-<n>.png', numbered in instance-number order, by
+    rasterising their SVG renderings (see `render_raster`). See `build_scene` for the
+    rendering options"""
 
     def write(ds: "pydicom.Dataset", fspath: Path) -> None:
-        render_image(
+        render_raster(
             ds,
+            out_dir=fspath.parent,
+            stem=fspath.stem,
+            raster_format=Png,
             width=width,
             font_size=font_size,
             text_weight=text_weight,
             white_point=white_point,
-        ).save(fspath)
+        )
 
     return SetOf[Png](_write_rendered(in_file, out_dir, stem, ".png", write))  # type: ignore[misc,no-any-return]
 
