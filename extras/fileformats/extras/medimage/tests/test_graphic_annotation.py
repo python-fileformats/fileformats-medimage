@@ -3,18 +3,16 @@ from pathlib import Path
 
 import pydicom
 import pytest
-from PIL import Image
 
 from fileformats.extras.medimage.graphic_annotation import (
     Shape,
     Text,
     build_scene,
     cielab_to_rgb,
-    render_raster,
     render_svg,
 )
 from fileformats.generic import SetOf
-from fileformats.image import Jpeg, Png, Svg__Xml
+from fileformats.image import Svg__Xml
 from fileformats.medimage import DicomSeries, GraphicAnnotation
 
 
@@ -79,43 +77,6 @@ def test_render_svg(tmp_path):
     assert root.findall(f".//{ns}ellipse")
 
 
-def test_render_raster(tmp_path):
-    ds = _sample_datasets(tmp_path / "dicom")[0]
-    png = render_raster(ds, out_dir=tmp_path / "out", stem="page", width=256)
-    assert isinstance(png, Png)
-    assert png.fspath == tmp_path / "out" / "page.png"
-    with Image.open(png.fspath) as image:
-        assert image.size == (256, 256)
-        rgb = image.convert("RGBA")
-        # The filled red circle is centred at (0.75, 0.7) of the display
-        assert rgb.getpixel((192, 179)) == (255, 0, 0, 255)
-        # The default black background is opaque
-        assert rgb.getpixel((2, 2)) == (0, 0, 0, 255)
-    transparent = render_raster(
-        ds, out_dir=tmp_path / "transparent", background=None, width=256
-    )
-    with Image.open(transparent.fspath) as image:
-        assert image.convert("RGBA").getpixel((2, 2))[3] == 0
-
-
-def test_render_raster_text(tmp_path):
-    """Text is drawn when rasterising (needs a system font, see `FONT_FAMILY`)"""
-    ds = _sample_datasets(tmp_path / "dicom")[0]
-    png = render_raster(ds, out_dir=tmp_path / "out", width=1024)
-    # The "Sample Evaluation" title is 16 px high, with the left end of its baseline
-    # at (0.2, 0.1) of the display, so its glyphs lie in the strip just above it
-    with Image.open(png.fspath) as image:
-        strip = image.convert("L").crop((205, 92, 330, 101))
-        assert strip.getextrema()[1] > 128, "no text was drawn"
-
-
-def test_render_raster_jpeg(tmp_path):
-    ds = _sample_datasets(tmp_path / "dicom")[0]
-    jpeg = render_raster(ds, out_dir=tmp_path / "out", raster_format=Jpeg, width=128)
-    assert isinstance(jpeg, Jpeg)
-    assert jpeg.fspath.suffix == ".jpg"
-
-
 def test_convert_to_svg(tmp_path):
     series = DicomSeries[GraphicAnnotation].sample(tmp_path / "dicom")
     svgs = SetOf[Svg__Xml].convert(series, out_dir=tmp_path / "svg")
@@ -126,12 +87,3 @@ def test_convert_to_svg(tmp_path):
     # Numbered in instance-number order
     page1 = (tmp_path / "svg" / "annotations-1.svg").read_text()
     assert "Sample Evaluation" in page1
-
-
-def test_convert_to_png(tmp_path):
-    series = DicomSeries[GraphicAnnotation].sample(tmp_path / "dicom")
-    pngs = SetOf[Png].convert(series, out_dir=tmp_path / "png", width=300)
-    assert len(pngs.fspaths) == 2
-    for fspath in pngs.fspaths:
-        with Image.open(fspath) as image:
-            assert image.size == (300, 300)

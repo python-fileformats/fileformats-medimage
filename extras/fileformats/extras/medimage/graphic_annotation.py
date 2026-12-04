@@ -1,13 +1,12 @@
 """Rendering of the graphic annotations stored in DICOM presentation states (see
-`fileformats.medimage.GraphicAnnotation`) to SVG or raster images.
+`fileformats.medimage.GraphicAnnotation`) to SVG images.
 
 The annotations (text and vector graphics) are first parsed into a list of drawing
 primitives in output-pixel coordinates (a "scene"), which is then drawn as SVG
-(`render_svg`). Raster images (`render_raster`) are made by rasterising the SVG with
-the SVG -> raster converters of `fileformats.extras.image` (resvg), so there is only
-one drawing implementation. Text is drawn with the fonts installed on the system, so
-the font families listed in `FONT_FAMILY` (or another sans-serif font) need to be
-installed for text to appear in raster images.
+(`render_svg`). Raster images can be made from the SVGs with the SVG -> raster
+converters of `fileformats.extras.image` (e.g. `Png.convert(svg)`), which draw text
+with the fonts installed on the system, so the font families listed in `FONT_FAMILY`
+(or another sans-serif font) need to be installed for text to appear in them.
 
 Supported:
 
@@ -46,7 +45,7 @@ from fileformats.core import (
     extra_implementation,
 )
 from fileformats.generic import SetOf
-from fileformats.image import Png, RasterImage, Svg__Xml
+from fileformats.image import Svg__Xml
 from pydra.compose import python
 
 from fileformats.medimage import (
@@ -666,22 +665,6 @@ def render_svg(ps: "pydicom.Dataset", **kwargs: ty.Any) -> str:
     return scene_to_svg(build_scene(ps, **kwargs))
 
 
-def render_raster(
-    ps: "pydicom.Dataset",
-    out_dir: Path,
-    stem: str = "annotations",
-    raster_format: ty.Type[RasterImage] = Png,
-    **kwargs: ty.Any,
-) -> RasterImage:
-    """Renders the graphic annotations of a presentation state to a raster image file,
-    '<out_dir>/<stem><ext>', by rasterising its SVG rendering (see `render_svg`) with
-    the SVG -> raster converters of `fileformats.extras.image`. See `build_scene` for
-    the keyword arguments, which set the size of the image (e.g. `width`)"""
-    svg_path = Path(tempfile.mkdtemp()) / f"{stem}{Svg__Xml.ext}"
-    svg_path.write_text(render_svg(ps, **kwargs))
-    return raster_format.convert(Svg__Xml(svg_path), out_dir=Path(out_dir))
-
-
 # ------------------------------------------------------- fileformats hooks ---
 
 GRAYSCALE_SOFTCOPY_PRESENTATION_STATE = "1.2.840.10008.5.1.4.1.1.11.1"
@@ -750,38 +733,6 @@ def GraphicAnnotationsToSvg(
         )
 
     return SetOf[Svg__Xml](_write_rendered(in_file, out_dir, stem, ".svg", write))  # type: ignore[misc,no-any-return]
-
-
-@converter(source_format=DicomSeries[GraphicAnnotation], target_format=SetOf[Png])  # type: ignore[untyped-decorator,misc]
-@converter(source_format=DicomDir[GraphicAnnotation], target_format=SetOf[Png])  # type: ignore[untyped-decorator,misc]
-@python.define(outputs=["out_file"])  # type: ignore[untyped-decorator]
-def GraphicAnnotationsToPng(
-    in_file: DicomCollection,
-    out_dir: ty.Optional[Path] = None,
-    stem: str = "annotations",
-    width: ty.Optional[int] = None,
-    font_size: ty.Optional[float] = None,
-    text_weight: float = DEFAULT_TEXT_WEIGHT,
-    white_point: str = "D65",
-) -> SetOf[Png]:  # type: ignore[type-arg]
-    """Renders the graphic annotations of each presentation state in the collection
-    to a PNG file, '<stem>-<n>.png', numbered in instance-number order, by
-    rasterising their SVG renderings (see `render_raster`). See `build_scene` for the
-    rendering options"""
-
-    def write(ds: "pydicom.Dataset", fspath: Path) -> None:
-        render_raster(
-            ds,
-            out_dir=fspath.parent,
-            stem=fspath.stem,
-            raster_format=Png,
-            width=width,
-            font_size=font_size,
-            text_weight=text_weight,
-            white_point=white_point,
-        )
-
-    return SetOf[Png](_write_rendered(in_file, out_dir, stem, ".png", write))  # type: ignore[misc,no-any-return]
 
 
 def _cielab(rgb: ty.Tuple[int, int, int]) -> ty.List[int]:
